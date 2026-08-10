@@ -1,0 +1,36 @@
+@startuml C4_Context_RatesForCallCenters
+!if %variable_exists("RELATIVE_INCLUDE")
+  !include ../Task3/lib/C4_Context.puml
+!else
+  !include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Context.puml
+!endif
+
+LAYOUT_WITH_LEGEND()
+title C4 Context — Доступ к актуальным ставкам депозитов для кол-центров банка «Стандарт»
+
+Person(client_old, "Клиент (преимущественно пожилой)", "Звонит, чтобы уточнить актуальные условия по депозиту")
+Person(cc_op, "Оператор кол-центра банка", "Консультирует по продуктам и ставкам")
+Person_Ext(partner_op, "Оператор партнёрского кол-центра", "Внешний сотрудник партнёра банка")
+Person(dep_mgr, "Менеджер бэк-офиса депозитов", "Ведёт реестр ставок в АБС")
+
+Enterprise_Boundary(bank, "Банк «Стандарт»") {
+  System(abs, "АБС\n(включая Реестр ставок)", "Учёт продуктов и ставок; источник истины по ставкам")
+  System(int_svc, "Сервис интеграции депозитов АБС", "Новый микросервис банка:\nпубликует API ставок и файлы для партнёра")
+  System(sftp, "SFTP-сервер банка", "Новая инфраструктура в DMZ:\nточка обмена файлами с партнёром")
+  System(cc, "Система кол-центра банка", "АРМ операторов — получает ставки по API")
+}
+
+System_Ext(partner_cc, "Система партнёрского кол-центра", "Внешняя система партнёра\nполучает ставки только файлами")
+
+Rel(client_old, cc_op, "Звонит, спрашивает условия", "Телефон")
+Rel(client_old, partner_op, "Звонит, спрашивает условия", "Телефон")
+Rel(cc_op, cc, "Открывает экран «Ставки депозитов»", "Web UI")
+Rel(partner_op, partner_cc, "Открывает экран ставок", "Внутренний UI партнёра")
+
+Rel(dep_mgr, abs, "Меняет ставку, ведёт реестр", "Десктоп-клиент Delphi")
+Rel(abs, int_svc, "Событие 'rate.updated'", "Apache Kafka")
+Rel(cc, int_svc, "Запрашивает актуальные ставки", "REST/HTTPS + JWT")
+Rel(int_svc, sftp, "Кладёт файл со ставками (CSV + SHA-256)", "SFTP (SSH)")
+Rel(partner_cc, sftp, "Забирает файл со ставками по расписанию", "SFTP (SSH)")
+
+@enduml
