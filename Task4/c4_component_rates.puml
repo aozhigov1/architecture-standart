@@ -1,0 +1,49 @@
+@startuml C4_Component_RateIntegrationService
+!if %variable_exists("RELATIVE_INCLUDE")
+  !include ../Task3/lib/C4_Component.puml
+!else
+  !include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+!endif
+
+LAYOUT_WITH_LEGEND()
+title C4 Component — внутренняя структура «Сервиса интеграции депозитов АБС»
+
+Person(cc_op, "Оператор кол-центра банка")
+Person_Ext(partner_op, "Оператор партнёрского кол-центра")
+
+ContainerQueue(kafka, "Apache Kafka", "Kafka 3.x", "Топик rate.updated")
+Container(sftp, "SFTP-сервер банка", "OpenSSH SFTP", "DMZ, отдельный аккаунт партнёра")
+Container_Ext(cc, "Система кол-центра банка", "React + Spring Boot")
+Container_Ext(partner_cc, "Система партнёрского кол-центра", "Внешняя")
+ContainerDb_Ext(abs_db, "БД АБС", "Oracle")
+
+Container_Boundary(int_svc, "Сервис интеграции депозитов АБС (Java 21 + Spring Boot 3)") {
+  Component(kafka_consumer, "Rate Update Consumer", "Spring Kafka", "Слушает топик rate.updated,\nобновляет внутреннее представление ставок")
+  Component(rate_store, "Rate Store (in-memory + Redis)", "Caffeine + Redis", "Кэш актуальных продуктов и ставок\nдля быстрого ответа API")
+  Component(rate_api, "Rates REST API", "Spring Web (HTTPS)", "GET /deposits/rates — JSON\nс ETag и If-None-Match для системы КЦ банка")
+  Component(auth, "Auth Module", "Spring Security + OAuth2 Resource Server", "JWT/OAuth2 проверка для запросов от системы КЦ банка")
+  Component(file_builder, "Rate File Builder", "Java", "Формирует CSV/XML файл,\nсчитает SHA-256 контрольную сумму,\nверсионирует схему")
+  Component(sftp_publisher, "SFTP Publisher", "Apache MINA SSHD client", "Кладёт файл на SFTP-сервер банка\nс ретраями и idempotency-меткой")
+  Component(scheduler, "Scheduler", "Spring @Scheduled / Quartz", "Триггер публикации:\n— по событию rate.updated (debounce),\n— периодически (контрольная выгрузка)")
+  Component(audit, "Audit Logger", "Spring AOP + Logback + JSON", "Журналирует все запросы API\nи публикации SFTP для регуляторного контроля")
+  Component(health, "Health & Metrics", "Spring Actuator + Micrometer", "Метрики, readiness/liveness,\nалерты на лаг Kafka-консьюмера")
+}
+
+Rel(kafka, kafka_consumer, "Потребляет события 'rate.updated'", "Kafka consumer")
+Rel(kafka_consumer, rate_store, "Обновляет ставки", "in-process")
+Rel(kafka_consumer, scheduler, "Триггерит публикацию (debounce)", "in-process")
+Rel(cc, auth, "GET /deposits/rates (Bearer JWT)", "HTTPS / TLS 1.2+")
+Rel(auth, rate_api, "Авторизованный запрос", "in-process")
+Rel(rate_api, rate_store, "Читает кэш ставок", "in-process")
+Rel(rate_api, audit, "Логирует запрос", "in-process")
+Rel(cc_op, cc, "Открывает экран «Ставки»", "Web UI")
+Rel(scheduler, file_builder, "Запрос на генерацию файла", "in-process")
+Rel(file_builder, rate_store, "Читает срез ставок", "in-process")
+Rel(file_builder, sftp_publisher, "Готовый файл + checksum", "in-process")
+Rel(sftp_publisher, sftp, "Загружает файл", "SFTP (SSH)")
+Rel(sftp_publisher, audit, "Логирует выгрузку", "in-process")
+Rel(partner_cc, sftp, "Скачивает файл по расписанию", "SFTP (SSH)")
+Rel(partner_op, partner_cc, "Видит ставки в своей системе", "Внутренний UI")
+Rel(rate_store, abs_db, "Холодная начальная загрузка при старте сервиса (read-only, нагрузка минимальна)", "JDBC read-only")
+
+@enduml

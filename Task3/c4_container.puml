@@ -1,0 +1,81 @@
+@startuml C4_Container_MVP_Deposits
+!include lib/C4_Container.puml
+
+title Диаграмма контейнеров C4 — MVP открытия депозитов (детализация ИБ и АБС)
+
+Person_Ext(potential, "Потенциальный клиент")
+Person(existing, "Действующий клиент")
+Person(cc_op, "Оператор кол-центра банка")
+Person(dep_mgr, "Менеджер бэк-офиса депозитов")
+Person(cred_mgr, "Менеджер бэк-офиса кредитов")
+
+System_Boundary(site_b, "Сайт банка") {
+  Container(site_spa, "Сайт (фронт)", "React.js", "Лендинги, форма онлайн-заявки", $tags="mod")
+  Container(site_be, "Сайт (бэкенд)", "PHP", "API ставок, регистрация заявки, антибот/CAPTCHA", $tags="mod")
+  ContainerDb(site_db, "БД сайта", "MySQL", "Заявки и контент", $tags="existing")
+}
+
+System_Boundary(ib_b, "Интернет-банк") {
+  Container(ib_spa, "Веб-приложение ИБ", "React.js (SPA)", "Список депозитов, форма заявки, ввод СМС-кода", $tags="mod")
+  Container(ib_mono, "Монолит ИБ", "ASP.NET MVC 4.5 / .NET Framework 4.5", "Существующие платежи и текущие счета. НЕ модифицируется (запрет дорабатывать ядро)", $tags="existing")
+  ContainerDb(ib_db, "БД ИБ", "MS SQL", "Существующая БД монолита", $tags="existing")
+  Container(deposit_svc, "Сервис «Депозиты-онлайн»", "Java 21 + Spring Boot 3", "Регистрация и статусы заявок, бизнес-процесс MVP, идемпотентность", $tags="new")
+  ContainerDb(deposit_db, "БД сервиса депозитов", "MS SQL", "Заявки, статусы, idempotency keys, аудит-журнал", $tags="new")
+  Container(rate_cache, "Кэш ставок", "Redis 7", "Витрина актуальных и персональных ставок (P95 < 200 мс)", $tags="new")
+  Container(sms_conf_svc, "Сервис СМС-подтверждений", "Java + Spring Boot", "Генерация и валидация одноразовых кодов 2FA для бизнес-операций ИБ", $tags="new")
+}
+
+ContainerQueue(kafka, "Apache Kafka", "Kafka 3.x", "Шина событий: deposit.application.submitted,\ndeposit.rate.approved, deposit.opened, rate.updated", $tags="new")
+
+System_Boundary(abs_b, "АБС") {
+  Container(abs_client, "Десктоп-клиент АБС", "Delphi", "АРМ менеджеров бэк-офиса и отделений", $tags="existing")
+  Container(abs_core, "Ядро АБС", "Oracle PL/SQL", "Учёт счетов, депозитов, кредитов; бухгалтерия", $tags="mod")
+  ContainerDb(abs_db, "БД АБС", "Oracle", "Главная учётная БД (только вертикальное масштабирование)", $tags="existing")
+  Container(rate_registry, "Реестр ставок", "Oracle PL/SQL модуль", "Единый источник продуктов и ставок депозитов; ставит ставки из Excel под контроль системы; RBAC между депозитами и кредитами", $tags="new")
+  Container(rate_calc, "Процесс согласования ставки", "Oracle PL/SQL", "Автоматизирует текущий обмен Excel+Email между бэк-офисом депозитов и отделом кредитования", $tags="new")
+  Container(abs_kafka_adapter, "Kafka-адаптер АБС", "Java/Spring Boot (отдельный JVM-процесс) или Oracle GoldenGate for Big Data / Kafka Connect JDBC", "Потребляет и публикует события в Kafka; пишет/читает БД АБС через PL/SQL API", $tags="new")
+}
+
+System_Ext(cc_sys, "Система кол-центра банка", "React + Spring Boot + PostgreSQL — платформа подрядчика")
+Container(sms_gw, "СМС-шлюз банка", "Сервис банка", "Единая точка отправки SMS — переиспользуется", $tags="existing")
+System_Ext(telecom, "Телеком-оператор", "Внешний SMS-провайдер")
+
+' Связи: сайт (UC-1, UC-2)
+Rel(potential, site_spa, "Просматривает депозиты, оставляет заявку", "HTTPS / TLS 1.2+")
+Rel(site_spa, site_be, "API", "HTTPS/JSON")
+Rel(site_be, site_db, "Чтение/запись", "ODBC")
+Rel(site_be, cc_sys, "Передаёт новую заявку нового клиента", "REST/HTTPS")
+Rel(cc_op, cc_sys, "Просматривает и обрабатывает заявки", "Web UI / HTTPS")
+Rel(site_be, rate_cache, "Получает актуальные ставки", "Redis protocol")
+
+' Связи: интернет-банк (UC-4, UC-5, UC-6)
+Rel(existing, ib_spa, "Использует ИБ", "HTTPS / TLS 1.2+")
+Rel(ib_spa, ib_mono, "Существующие операции (платежи, счета)", "HTTPS/REST")
+Rel(ib_mono, ib_db, "Чтение/запись", "MS SQL")
+Rel(ib_spa, deposit_svc, "API депозитов: список, подача, статус", "HTTPS/REST + JWT/OAuth2")
+Rel(deposit_svc, rate_cache, "Получает общие и персональные ставки", "Redis protocol")
+Rel(deposit_svc, deposit_db, "Сохраняет заявки и статусы", "JDBC")
+Rel(deposit_svc, sms_conf_svc, "Инициирует подтверждение СМС-кодом", "REST")
+Rel(sms_conf_svc, sms_gw, "Отправка СМС-кода клиенту", "REST/HTTPS")
+
+' Связи: асинхронная интеграция с АБС (UC-7, UC-8, UC-9)
+Rel(deposit_svc, kafka, "Публикует deposit.application.submitted", "Kafka producer")
+Rel(kafka, abs_kafka_adapter, "Потребляет события заявок", "Kafka consumer")
+Rel(abs_kafka_adapter, abs_core, "Запись заявки в АБС", "PL/SQL API")
+Rel(abs_core, abs_db, "Учёт операций", "Oracle internal")
+Rel(abs_core, rate_registry, "Чтение/запись ставок и параметров", "PL/SQL")
+Rel(abs_core, rate_calc, "Запускает процесс согласования", "PL/SQL")
+Rel(dep_mgr, abs_client, "Согласует ставку, открывает депозит", "АРМ")
+Rel(cred_mgr, abs_client, "Ведёт данные кред. риска и базовых ставок", "АРМ")
+Rel(abs_client, abs_core, "Команды менеджеров", "Native Oracle / Delphi DB API")
+
+' Обратный поток событий и кэш ставок (UC-9, UC-10, UC-11)
+Rel(abs_kafka_adapter, kafka, "Публикует deposit.rate.approved,\ndeposit.opened, rate.updated", "Kafka producer")
+Rel(kafka, deposit_svc, "Обновляет статус заявки клиента", "Kafka consumer")
+Rel(kafka, rate_cache, "Инвалидация и обновление кэша ставок (consumer-процесс)", "Kafka consumer")
+Rel(abs_core, sms_gw, "Запрос СМС после согласования и после открытия депозита", "REST")
+Rel(sms_gw, telecom, "Отправка SMS", "SMPP / HTTPS")
+Rel(telecom, existing, "SMS клиенту", "GSM")
+Rel(telecom, potential, "SMS клиенту", "GSM")
+
+@enduml
